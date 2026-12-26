@@ -14,10 +14,10 @@ Fake rbw that emits JSON for SECRET_FILES records.
   > case "$cmd" in
   >   sync) exit 0 ;;
   >   search)
-  >     echo "SECRET_FILES/match-case"
-  >     echo "SECRET_FILES/diff-case"
-  >     echo "SECRET_FILES/new-case"
-  >     echo "SECRET_FILES/missing-path"
+  >     echo "match-case"
+  >     echo "diff-case"
+  >     echo "new-case"
+  >     echo "missing-path"
   >     ;;
   >   get)
   >     record="${@: -1}"

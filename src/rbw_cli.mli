@@ -26,9 +26,7 @@ val sync : unit -> unit Deferred.Or_error.t
 (** Returns whether the vault is unlocked without prompting. *)
 val is_unlocked : unit -> bool Deferred.t
 
-(** Returns matching record names with the ["<folder>/"] prefix stripped. *)
 val search : folder:string -> term:string -> string list Deferred.Or_error.t
-
 val get : folder:string -> name:string -> Record.t Deferred.Or_error.t
 
 (** Strips [rbw]'s trailing newline. *)

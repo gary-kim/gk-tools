@@ -15,7 +15,7 @@ when not a TTY).
   > case "$cmd" in
   >   sync) exit 0 ;;
   >   search)
-  >     echo "SECRET_FILES/upload-target"
+  >     echo "upload-target"
   >     ;;
   >   get)
   >     printf '{"id":"id-1","folder":"SECRET_FILES","name":"upload-target","data":null,"fields":[{"name":"filepath","value":"target.conf","type":"text"}],"notes":"old contents\\n","history":[]}\n'

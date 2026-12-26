@@ -13,8 +13,8 @@ Set up an isolated environment with a fake rbw command on PATH.
   > case "$cmd" in
   >   sync) exit 0 ;;
   >   search)
-  >     echo "ENV/ENV:FOO"
-  >     echo "ENV/ENV:BAR_BAZ"
+  >     echo "ENV:FOO"
+  >     echo "ENV:BAR_BAZ"
   >     ;;
   >   get)
   >     record="${@: -1}"
@@ -70,7 +70,7 @@ A sync failure is non-fatal; the cached vault still serves.
   > cmd="$1"; shift
   > case "$cmd" in
   >   sync) echo "rbw sync: no network" >&2; exit 1 ;;
-  >   search) echo "ENV/ENV:FOO" ;;
+  >   search) echo "ENV:FOO" ;;
   >   get) printf 'foo-value\n' ;;
   > esac
   > EOF

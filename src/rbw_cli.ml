@@ -66,9 +66,8 @@ let validated_args args =
 
 let search ~folder ~term =
   let%bind () = validated_args [ "folder", folder; "term", term ] in
-  let%map output = rbw [ "search"; "--folder"; folder; "--"; term ] in
-  let prefix = [%string "%{folder}/"] in
-  String.split_lines output |> List.filter_map ~f:(String.chop_prefix ~prefix)
+  let%map output = rbw [ "search"; "--fields"; "name"; "--folder"; folder; "--"; term ] in
+  String.split_lines output
 ;;
 
 let get ~folder ~name =
