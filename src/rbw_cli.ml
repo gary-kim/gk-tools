@@ -27,10 +27,12 @@ module Record = struct
   ;;
 end
 
-let rbw args = Logged_process.run ~prog:"rbw" ~args ()
+let rbw args = Gk_tools_helpers.Logged_process.run ~prog:"rbw" ~args ()
 
 let sync () =
-  let%bind process = Logged_process.create ~prog:"rbw" ~args:[ "sync" ] () in
+  let%bind process =
+    Gk_tools_helpers.Logged_process.create ~prog:"rbw" ~args:[ "sync" ] ()
+  in
   let finished = Process.collect_output_and_wait process in
   match%bind.Deferred Clock_ns.with_timeout (Time_ns.Span.of_int_sec 10) finished with
   | `Result { exit_status = Ok (); _ } -> return ()
@@ -46,7 +48,8 @@ let sync () =
 ;;
 
 let is_unlocked () =
-  Logged_process.run ~prog:"rbw" ~args:[ "unlocked" ] () |> Deferred.map ~f:Result.is_ok
+  Gk_tools_helpers.Logged_process.run ~prog:"rbw" ~args:[ "unlocked" ] ()
+  |> Deferred.map ~f:Result.is_ok
 ;;
 
 let check_no_dash_prefix ~label arg =
@@ -86,7 +89,7 @@ let get_field ~folder ~name ~field =
 
 let edit_with_content ~folder ~name ~contents =
   let%bind () = validated_args [ "folder", folder; "name", name ] in
-  Logged_process.run
+  Gk_tools_helpers.Logged_process.run
     ~prog:"rbw"
     ~args:[ "edit"; "--folder"; folder; "--"; name ]
     ~stdin:contents

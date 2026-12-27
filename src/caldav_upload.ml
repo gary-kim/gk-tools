@@ -27,12 +27,13 @@ let resolve_credentials ~server_url ~username ~password ~sexp_config =
   in
   let password_source =
     Option.first_some
-      (Option.map password ~f:(fun password -> Secret_source.Literal password))
+      (Option.map password ~f:(fun password ->
+         Gk_tools_helpers.Secret_source.Literal password))
       (Option.bind sexp_config ~f:Config.Caldav_upload_settings.password)
   in
   let%map password =
     Option.value_map password_source ~default:(return None) ~f:(fun source ->
-      Secret_source.resolve source
+      Gk_tools_helpers.Secret_source.resolve source
       |> Deferred.Or_error.tag ~tag:"CalDAV password"
       |> Deferred.Or_error.map ~f:Option.some)
   in

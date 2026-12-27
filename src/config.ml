@@ -5,7 +5,7 @@ module Caldav_upload_settings = struct
   type t =
     { server_url : string
     ; username : string option [@sexp.option]
-    ; password : Secret_source.t option [@sexp.option]
+    ; password : Gk_tools_helpers.Secret_source.t option [@sexp.option]
     }
   [@@deriving sexp, fields ~getters]
 end
@@ -109,7 +109,7 @@ module Llm_completions_settings = struct
 
   type t =
     { url : Url.t
-    ; token : Secret_source.t option [@sexp.option]
+    ; token : Gk_tools_helpers.Secret_source.t option [@sexp.option]
     ; model : Model.t
     ; system_prompt : String.Utf8.t option [@sexp.option]
     ; reasoning_effort : Reasoning_effort.t option [@sexp.option]

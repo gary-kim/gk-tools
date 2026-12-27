@@ -17,6 +17,7 @@
   file_path
   filesystem.core
   gk-tools.mcp
+  gk-tools.helpers
   email_message.kernel
   jsonaf
   posixat

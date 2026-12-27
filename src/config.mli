@@ -5,7 +5,7 @@ module Caldav_upload_settings : sig
   type t =
     { server_url : string
     ; username : string option
-    ; password : Secret_source.t option
+    ; password : Gk_tools_helpers.Secret_source.t option
     }
   [@@deriving sexp, fields ~getters]
 end
@@ -75,7 +75,7 @@ module Llm_completions_settings : sig
 
   type t =
     { url : Url.t
-    ; token : Secret_source.t option
+    ; token : Gk_tools_helpers.Secret_source.t option
     ; model : Model.t
     ; system_prompt : String.Utf8.t option
     ; reasoning_effort : Reasoning_effort.t option

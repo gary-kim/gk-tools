@@ -1,0 +1,6 @@
+(library
+ (name gk_tools_helpers)
+ (public_name gk-tools.helpers)
+ (libraries core async jsonaf)
+ (preprocess
+  (pps ppx_jane)))

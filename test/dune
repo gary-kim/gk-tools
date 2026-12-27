@@ -3,6 +3,7 @@
  (libraries
   gk_tools
   gk-tools.mcp
+  gk-tools.helpers
   core
   core_unix
   core_unix.command_test_helpers

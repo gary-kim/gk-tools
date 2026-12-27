@@ -4,15 +4,14 @@ open! Async
 let () = Log.Global.set_output []
 
 let%expect_test "secret source flags compose without resolving" =
-  let module Secret_source = Gk_tools.Secret_source in
   let param =
     let%map_open.Command secret =
-      Secret_source.param
+      Gk_tools_helpers.Secret_source.param
         ~doc:"secret"
         ~if_nothing_chosen:(Default_to (Command "exit 1"))
         ()
     and password =
-      Secret_source.param
+      Gk_tools_helpers.Secret_source.param
         ~prefix:"sieve-password"
         ~doc:"upload password"
         ~if_nothing_chosen:Return_none
@@ -27,11 +26,17 @@ let%expect_test "secret source flags compose without resolving" =
     ; [ "-literal"; "literal secret"; "-sieve-password-cmd"; "exit 2" ]
     ]
     ~f:(fun args ->
-      print_s [%sexp (parse args : (Secret_source.t * Secret_source.t option) Or_error.t)]);
+      print_s
+        [%sexp
+          (parse args
+           : (Gk_tools_helpers.Secret_source.t * Gk_tools_helpers.Secret_source.t option)
+               Or_error.t)]);
   print_s
     [%sexp
-      (Command.Arg_type.parse Secret_source.arg_type {|(Command "exit 3")|}
-       : Secret_source.t Or_error.t)];
+      (Command.Arg_type.parse
+         Gk_tools_helpers.Secret_source.arg_type
+         {|(Command "exit 3")|}
+       : Gk_tools_helpers.Secret_source.t Or_error.t)];
   [%expect
     {|
     (Ok ((Command "exit 1") ()))

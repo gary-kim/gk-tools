@@ -5,7 +5,7 @@ open Deferred.Or_error.Let_syntax
 let config_overrides = [ "-c"; "commit.gpgsign=false" ]
 
 let git ~dir args =
-  Logged_process.run
+  Gk_tools_helpers.Logged_process.run
     ~prog:"git"
     ~args:(config_overrides @ ("-C" :: File_path.to_string dir :: args))
     ()

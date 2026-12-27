@@ -497,7 +497,8 @@ type t =
 let resolve_token (settings : Config.Llm_completions_settings.t) =
   Option.value_map settings.token ~default:(return None) ~f:(fun source ->
     let%bind token =
-      Secret_source.resolve source |> Deferred.Or_error.tag ~tag:"LLM token"
+      Gk_tools_helpers.Secret_source.resolve source
+      |> Deferred.Or_error.tag ~tag:"LLM token"
     in
     let token = String.strip token in
     let%map () =

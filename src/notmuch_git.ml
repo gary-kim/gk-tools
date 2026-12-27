@@ -11,7 +11,7 @@ let check_no_dash_prefix ~label arg =
   else Ok arg
 ;;
 
-let notmuch_git args = Logged_process.run ~prog:"notmuch-git" ~args ()
+let notmuch_git args = Gk_tools_helpers.Logged_process.run ~prog:"notmuch-git" ~args ()
 
 let configured_settings () =
   let%bind config = Config.load_default () in

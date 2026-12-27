@@ -121,7 +121,7 @@ let validate_size data =
 
 let fetch_parts ~query =
   let%bind body =
-    Logged_process.run
+    Gk_tools_helpers.Logged_process.run
       ~prog:"notmuch"
       ~args:
         [ "show"
@@ -157,7 +157,7 @@ let read ~query (part : Part.t) =
       |> Deferred.return
     in
     let%bind data =
-      Logged_process.run
+      Gk_tools_helpers.Logged_process.run
         ~prog:"notmuch"
         ~args:
           [ "show"

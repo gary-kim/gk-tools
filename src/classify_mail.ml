@@ -299,7 +299,7 @@ module Maildir = struct
 
   let message_files ~dir message_id =
     let%bind output =
-      Logged_process.run
+      Gk_tools_helpers.Logged_process.run
         ~prog:"notmuch"
         ~args:
           [ "search"
