@@ -1,0 +1,58 @@
+---
+name: CI
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  OPAMYES: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: quay.io/fedora/fedora:44
+    steps:
+      - name: Install Fedora packages
+        run: |
+          dnf install -y \
+            autoconf \
+            gawk \
+            gcc \
+            gcc-c++ \
+            git \
+            hostname \
+            libcurl-devel \
+            m4 \
+            make \
+            opam \
+            patch \
+            rsync \
+            which
+
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Set up OCaml
+        working-directory: source
+        run: |
+          opam init --bare --disable-sandboxing --no-setup
+          opam option --global 'archive-mirrors+="https://opam.ocaml.org/cache"'
+          opam switch create 5.4.0+ox \
+            --repos ox-overlay=git+https://git.sr.ht/~gary-kim/oxcaml-opam-overlay,ox=git+https://github.com/oxcaml/opam-repository.git#dev,default
+          opam install . --deps-only --with-test --with-dev-setup --assume-depexts
+
+      - name: Format check
+        working-directory: source
+        run: opam exec -- dune build @fmt
+
+      - name: Build
+        working-directory: source
+        run: opam exec -- dune build @all
+
+      - name: Test
+        working-directory: source
+        run: opam exec -- dune runtest
