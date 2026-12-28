@@ -78,28 +78,33 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
 ;;
 
 let%expect_test "timeout covers reading the HTTP response body" =
-  let release = Ivar.create () in
+  let response_body, writer = Pipe.create () in
   let handler ~body _ _ =
     let%bind _ = Cohttp_async.Body.to_string body in
-    let response_body =
-      Pipe.create_reader ~close_on_exception:true (fun writer ->
-        let%bind () = Ivar.read release in
-        Pipe.write writer "{}")
-    in
+    Pipe.write_without_pushback writer "{";
     Cohttp_async.Server.respond_with_pipe response_body
   in
   let%bind () =
-    Test_server.with_server handler ~f:(fun port ->
+    Test_server.with_handlers [ handler ] ~f:(fun port ->
       let%bind client =
         Gk_tools.Llm_completions.create (settings ~port "(timeout 50ms)")
         >>| Or_error.ok_exn
       in
-      let%map result = Gk_tools.Llm_completions.complete client messages in
-      print_result result;
-      Ivar.fill_exn release ())
+      let%map result =
+        Clock_ns.with_timeout
+          (Time_ns.Span.of_int_sec 1)
+          (Gk_tools.Llm_completions.complete client messages)
+      in
+      Pipe.close writer;
+      let timeout_error = Curl.strerror CURLE_OPERATION_TIMEOUTED in
+      match result with
+      | `Result (Error error)
+        when String.is_substring (Error.to_string_hum error) ~substring:timeout_error ->
+        print_endline "timed out"
+      | `Result result -> print_result result
+      | `Timeout -> print_endline "request still pending")
   in
-  [%expect
-    {| (Error ("LLM completion request" ("HTTP request timed out" (timeout 50ms)))) |}];
+  [%expect {| timed out |}];
   return ()
 ;;
 

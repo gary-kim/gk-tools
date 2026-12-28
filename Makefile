@@ -17,7 +17,7 @@ watch: dependencies
 dependencies: .deps-installed
 
 .deps-installed: gk-tools.opam
-	opam install . --deps-only
+	opam install . --deps-only --with-test --with-dev-setup
 	touch .deps-installed
 
 gk-tools.opam: dune-project

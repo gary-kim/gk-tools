@@ -10,10 +10,9 @@
   core_kernel.binary_packing
   async
   async_interactive
-  async_ssl
   base64
-  cohttp
-  cohttp-async
+  curl
+  curl_async
   file_path
   filesystem.core
   gk-tools.mcp

@@ -24,10 +24,11 @@
   core_unix
   ppx_jane
   async
-  async_ssl
   base64
-  cohttp
-  cohttp-async
+  (cohttp :with-test)
+  (cohttp-async :with-test)
+  curl
+  curl_async
   posixat
   re
   uri

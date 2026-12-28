@@ -53,22 +53,24 @@ let http_put_timeout = Time_ns.Span.of_int_sec 30
 
 let http_put ~url ~data ~(creds : Credentials.t) ~force =
   [%log.debug "CalDAV PUT" ~url:(redact_url url : string)];
-  let headers =
-    let base =
-      Cohttp.Header.init_with "Content-Type" {|text/calendar; charset="utf-8"|}
-    in
-    let with_auth =
-      match creds.username, creds.password with
-      | Some u, Some p -> Cohttp.Header.add_authorization base (`Basic (u, p))
-      | Some u, None ->
-        [%log.error
-          "Username provided without password; omitting Authorization header" (u : string)];
-        base
-      | None, _ -> base
-    in
-    if force then with_auth else Cohttp.Header.add with_auth "If-None-Match" "*"
+  let authorization =
+    match creds.username, creds.password with
+    | Some username, Some password ->
+      Some (Http_client.basic_auth_header ~username ~password)
+    | Some u, None ->
+      [%log.error
+        "Username provided without password; omitting Authorization header" (u : string)];
+      None
+    | None, _ -> None
   in
-  Http_client.request ~meth:`PUT ~url ~headers ~body:data ~timeout:http_put_timeout
+  let headers =
+    List.filter_opt
+      [ Some ("Content-Type", {|text/calendar; charset="utf-8"|})
+      ; authorization
+      ; Option.some_if (not force) ("If-None-Match", "*")
+      ]
+  in
+  Http_client.request ~meth:(Put data) ~headers ~timeout:http_put_timeout url
   |> Deferred.Or_error.tag_s ~tag:[%message "CalDAV PUT" ~url:(redact_url url : string)]
   |> Deferred.Or_error.ignore_m
 ;;

@@ -554,9 +554,10 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
       String.substr_replace_all ~pattern:token ~with_:"[REDACTED]")
   in
   let headers =
-    let headers = Cohttp.Header.init_with "Content-Type" "application/json" in
-    Option.value_map t.token ~default:headers ~f:(fun token ->
-      Cohttp.Header.add headers "Authorization" [%string "Bearer %{token}"])
+    let authorization =
+      Option.map t.token ~f:(fun token -> "Authorization", [%string "Bearer %{token}"])
+    in
+    ("Content-Type", "application/json") :: Option.to_list authorization
   in
   let request input =
     let body =
@@ -582,7 +583,7 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
       |> Jsonaf.to_string
     in
     let%bind body =
-      Http_client.request ~meth:`POST ~url:t.url ~headers ~body ~timeout:t.timeout
+      Http_client.request ~meth:(Post body) ~headers ~timeout:t.timeout t.url
       |> Deferred.Or_error.tag ~tag:"LLM completion request"
     in
     Response.parse body |> Deferred.return
