@@ -142,7 +142,7 @@ let fetch_parts ~query =
 ;;
 
 let listing parts =
-  Llm_completions.Tool.Content.text
+  Gk_tools_helpers.Llm_completions.Tool.Content.text
     (List.map parts ~f:Part.describe
      |> [%jsonaf_of: Part.Description.t list]
      |> Jsonaf.to_string
@@ -177,22 +177,25 @@ let read ~query (part : Part.t) =
      | Some (Text text) ->
        validate_size text
        |> Or_error.map ~f:(fun text ->
-         Llm_completions.Tool.Content.text (String.Utf8.sanitize text))
+         Gk_tools_helpers.Llm_completions.Tool.Content.text (String.Utf8.sanitize text))
        |> Deferred.return
      | None | Some (Parts _ | Messages _) ->
        Deferred.Or_error.error_string "notmuch returned no attachment text")
   | Image ->
     let%map mime_type, data = fetch_raw () in
-    Llm_completions.Tool.Content.image ~mime_type ~data
+    Gk_tools_helpers.Llm_completions.Tool.Content.image ~mime_type ~data
   | Pdf ->
     let%map mime_type, data = fetch_raw () in
-    Llm_completions.Tool.Content.file ~filename:(Part.filename part) ~mime_type ~data
+    Gk_tools_helpers.Llm_completions.Tool.Content.file
+      ~filename:(Part.filename part)
+      ~mime_type
+      ~data
 ;;
 
 let tool ~message_id =
   let query = Notmuch_query.of_message_id message_id in
   let parts = Lazy_deferred.create_or_error (fun () -> fetch_parts ~query) in
-  Llm_completions.Tool.create
+  Gk_tools_helpers.Llm_completions.Tool.create
     ~name:"get_email_attachment"
     ~description:
       "Read attachments from the email being classified. Call with part_id=null to list \

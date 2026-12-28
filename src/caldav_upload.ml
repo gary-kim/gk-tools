@@ -56,7 +56,7 @@ let http_put ~url ~data ~(creds : Credentials.t) ~force =
   let authorization =
     match creds.username, creds.password with
     | Some username, Some password ->
-      Some (Http_client.basic_auth_header ~username ~password)
+      Some (Gk_tools_helpers.Http_client.basic_auth_header ~username ~password)
     | Some u, None ->
       [%log.error
         "Username provided without password; omitting Authorization header" (u : string)];
@@ -70,7 +70,11 @@ let http_put ~url ~data ~(creds : Credentials.t) ~force =
       ; Option.some_if (not force) ("If-None-Match", "*")
       ]
   in
-  Http_client.request ~meth:(Put data) ~headers ~timeout:http_put_timeout url
+  Gk_tools_helpers.Http_client.request
+    ~meth:(Put data)
+    ~headers
+    ~timeout:http_put_timeout
+    url
   |> Deferred.Or_error.tag_s ~tag:[%message "CalDAV PUT" ~url:(redact_url url : string)]
   |> Deferred.Or_error.ignore_m
 ;;

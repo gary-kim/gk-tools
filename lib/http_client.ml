@@ -2,11 +2,38 @@ open! Core
 open! Async
 open Deferred.Or_error.Let_syntax
 
+module Form_part = struct
+  type t =
+    | Field of string * string
+    | File of
+        { name : string
+        ; filename : string
+        ; content_type : string
+        ; data : (string[@sexp.opaque])
+        }
+  [@@deriving sexp_of]
+
+  let to_curl t : Curl.curlMIMEPart =
+    let name, filename, headers, data =
+      match t with
+      | Field (name, value) -> name, None, [], value
+      | File { name; filename; content_type; data } ->
+        name, Some filename, [ [%string "Content-Type: %{content_type}"] ], data
+    in
+    { encoding = CURLMIME_NONE
+    ; headers
+    ; subparts = []
+    ; data = CURLMIME_DATA_WITH_NAME { data = String data; name = Some name; filename }
+    }
+  ;;
+end
+
 module Method = struct
   type t =
     | Get
     | Head
     | Post of string
+    | Post_multipart of Form_part.t Nonempty_list.t
     | Put of string
   [@@deriving sexp_of]
 
@@ -19,6 +46,10 @@ module Method = struct
     | Get -> Curl.set_httpget curl true
     | Head -> Curl.set_nobody curl true
     | Post body -> set_body body
+    | Post_multipart parts ->
+      Nonempty_list.map parts ~f:Form_part.to_curl
+      |> Nonempty_list.to_list
+      |> Curl.set_mimepost curl
     | Put body ->
       set_body body;
       Curl.set_customrequest curl "PUT"
@@ -75,7 +106,7 @@ let configure curl ~meth ~url ~headers ~timeout =
   disable_connection_reuse curl
 ;;
 
-let request ~meth ~headers ~timeout url =
+let request ?(redact = Fn.id) ~meth ~headers ~timeout url =
   [%log.debug
     "HTTP request"
       (meth : Method.t)
@@ -102,5 +133,7 @@ let request ~meth ~headers ~timeout url =
   else
     Deferred.Or_error.error_s
       [%message
-        "HTTP request failed" (status_code : int) ~body:(String.prefix body 2048 : string)]
+        "HTTP request failed"
+          (status_code : int)
+          ~body:(String.prefix (redact body) 2048 : string)]
 ;;

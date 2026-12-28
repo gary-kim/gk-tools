@@ -1,6 +1,51 @@
 open! Core
 open! Async
 
+module Settings : sig
+  module Reasoning_effort : sig
+    type t =
+      | None
+      | Low
+      | Medium
+      | High
+      | Xhigh
+    [@@deriving sexp, string]
+  end
+
+  module Reasoning_summary : sig
+    type t =
+      | Auto
+      | Concise
+      | Detailed
+    [@@deriving sexp, string]
+  end
+
+  module Max_output_tokens : sig
+    type t [@@deriving sexp]
+
+    val raw : t -> int
+  end
+
+  module Temperature : sig
+    type t [@@deriving sexp]
+
+    val raw : t -> float
+  end
+
+  type t =
+    { url : Model_endpoint.Url.t
+    ; token : Secret_source.t option
+    ; model : Model_endpoint.Model.t
+    ; system_prompt : String.Utf8.t option
+    ; reasoning_effort : Reasoning_effort.t option
+    ; reasoning_summary : Reasoning_summary.t option
+    ; max_output_tokens : Max_output_tokens.t option
+    ; temperature : Temperature.t option
+    ; timeout : Model_endpoint.Timeout.t
+    }
+  [@@deriving sexp]
+end
+
 module Message : sig
   module Role : sig
     type t =
@@ -47,7 +92,7 @@ end
 
 type t
 
-val create : Config.Llm_completions_settings.t -> t Deferred.Or_error.t
+val create : Settings.t -> t Deferred.Or_error.t
 
 val complete
   :  t

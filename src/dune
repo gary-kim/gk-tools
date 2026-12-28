@@ -6,13 +6,9 @@
   core_unix.bigstring_unix
   core_unix.linux_ext
   core_unix.time_ns_unix
-  core_unix.uuid
   core_kernel.binary_packing
   async
   async_interactive
-  base64
-  curl
-  curl_async
   file_path
   filesystem.core
   gk-tools.mcp

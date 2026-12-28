@@ -1,6 +1,16 @@
 (library
  (name gk_tools_helpers)
  (public_name gk-tools.helpers)
- (libraries core async jsonaf)
+ (libraries
+  core
+  core_unix.uuid
+  async
+  base64
+  curl
+  curl_async
+  gk-tools.mcp
+  jsonaf
+  re
+  uri)
  (preprocess
-  (pps ppx_jane)))
+  (pps ppx_jane ppx_jsonaf_conv)))

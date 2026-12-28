@@ -183,7 +183,7 @@ esac
     in
     Test_server.with_server handler ~f:(fun port ->
       let settings =
-        Gk_tools.Config.Llm_completions_settings.t_of_sexp
+        Gk_tools_helpers.Llm_completions.Settings.t_of_sexp
           (Sexp.of_string
              [%string
                {|((url http://127.0.0.1:%{port#Int}/v1/responses)
@@ -203,7 +203,8 @@ esac
       let configure settings =
         save_config
           dir
-          [ "llm_completions", Gk_tools.Config.Llm_completions_settings.sexp_of_t settings
+          [ ( "llm_completions"
+            , Gk_tools_helpers.Llm_completions.Settings.sexp_of_t settings )
           ; "classify_mail", Gk_tools.Config.Classify_mail_settings.sexp_of_t destinations
           ]
       in
@@ -619,7 +620,7 @@ esac
         ]
         ~f:(fun port ->
           let llm =
-            Gk_tools.Config.Llm_completions_settings.t_of_sexp
+            Gk_tools_helpers.Llm_completions.Settings.t_of_sexp
               (Sexp.of_string
                  [%string
                    {|((url http://127.0.0.1:%{port#Int}/v1/responses) (model mail-model))|}])
@@ -632,7 +633,7 @@ esac
           let%bind () =
             save_config
               dir
-              [ "llm_completions", Gk_tools.Config.Llm_completions_settings.sexp_of_t llm
+              [ "llm_completions", Gk_tools_helpers.Llm_completions.Settings.sexp_of_t llm
               ; ( "classify_mail"
                 , Gk_tools.Config.Classify_mail_settings.sexp_of_t classification )
               ]

@@ -230,7 +230,7 @@ module Decision = struct
     [@@deriving of_jsonaf]
   end
 
-  let of_response ~destinations (response : Llm_completions.Response.t) =
+  let of_response ~destinations (response : Gk_tools_helpers.Llm_completions.Response.t) =
     let open Or_error.Let_syntax in
     let%bind wire =
       Jsonaf.parse (String.Utf8.to_string response.content)
@@ -360,7 +360,7 @@ let configured_settings () =
            (Error.of_string "LLM completions are not configured: set [llm_completions]")
     |> Deferred.return
   in
-  let%map llm = Llm_completions.create llm_settings in
+  let%map llm = Gk_tools_helpers.Llm_completions.create llm_settings in
   settings, llm
 ;;
 
@@ -395,7 +395,7 @@ let classify ~llm ~(settings : Config.Classify_mail_settings.t) (message : Messa
       Nonempty_list.singleton (Notmuch_attachment.tool ~message_id))
   in
   let%bind response =
-    Llm_completions.complete
+    Gk_tools_helpers.Llm_completions.complete
       llm
       ?tools
       ~instructions:(system_prompt settings)

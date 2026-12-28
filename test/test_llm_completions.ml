@@ -10,7 +10,7 @@ let () =
 ;;
 
 let settings ~port options =
-  Gk_tools.Config.Llm_completions_settings.t_of_sexp
+  Gk_tools_helpers.Llm_completions.Settings.t_of_sexp
     (Sexp.of_string
        [%string
          {|((url http://127.0.0.1:%{port#Int}/custom/v1/responses)
@@ -18,12 +18,12 @@ let settings ~port options =
              (system_prompt "Shared LLM context") %{options})|}])
 ;;
 
-let messages : Gk_tools.Llm_completions.Message.t Nonempty_list.t =
+let messages : Gk_tools_helpers.Llm_completions.Message.t Nonempty_list.t =
   [ { role = User; content = String.Utf8.of_string "An email" } ]
 ;;
 
 let print_result result =
-  print_s [%sexp (result : Gk_tools.Llm_completions.Response.t Or_error.t)]
+  print_s [%sexp (result : Gk_tools_helpers.Llm_completions.Response.t Or_error.t)]
 ;;
 
 let%expect_test "POST uses configured endpoint, auth and generation options" =
@@ -51,7 +51,7 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
   let%bind () =
     Test_server.with_server handler ~f:(fun port ->
       let%bind client =
-        Gk_tools.Llm_completions.create
+        Gk_tools_helpers.Llm_completions.create
           (settings
              ~port
              "(reasoning_effort low) (reasoning_summary auto) (max_output_tokens 4096) \
@@ -59,7 +59,7 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
         >>| Or_error.ok_exn
       in
       let%map result =
-        Gk_tools.Llm_completions.complete
+        Gk_tools_helpers.Llm_completions.complete
           client
           ~instructions:(String.Utf8.of_string "Choose a folder")
           messages
@@ -87,13 +87,13 @@ let%expect_test "timeout covers reading the HTTP response body" =
   let%bind () =
     Test_server.with_handlers [ handler ] ~f:(fun port ->
       let%bind client =
-        Gk_tools.Llm_completions.create (settings ~port "(timeout 50ms)")
+        Gk_tools_helpers.Llm_completions.create (settings ~port "(timeout 50ms)")
         >>| Or_error.ok_exn
       in
       let%map result =
         Clock_ns.with_timeout
           (Time_ns.Span.of_int_sec 1)
-          (Gk_tools.Llm_completions.complete client messages)
+          (Gk_tools_helpers.Llm_completions.complete client messages)
       in
       Pipe.close writer;
       let timeout_error = Curl.strerror CURLE_OPERATION_TIMEOUTED in
@@ -134,7 +134,7 @@ let%expect_test "tool rounds preserve output items and return tool errors to the
   in
   let properties = String.Map.singleton "key" (Mcp.Protocol.Schema.create Integer) in
   let tool =
-    Gk_tools.Llm_completions.Tool.create
+    Gk_tools_helpers.Llm_completions.Tool.create
       ~name:"lookup"
       ~description:"Look up a key"
       ~properties
@@ -145,7 +145,7 @@ let%expect_test "tool rounds preserve output items and return tool errors to the
         then
           Deferred.Or_error.return
             (Nonempty_list.singleton
-               (Gk_tools.Llm_completions.Tool.Content.text
+               (Gk_tools_helpers.Llm_completions.Tool.Content.text
                   (String.Utf8.of_string "Found")))
         else Deferred.Or_error.error_string "missing key")
   in
@@ -161,14 +161,14 @@ let%expect_test "tool rounds preserve output items and return tool errors to the
            respond request))
       ~f:(fun port ->
         let%bind client =
-          Gk_tools.Llm_completions.create (settings ~port "") >>| Or_error.ok_exn
+          Gk_tools_helpers.Llm_completions.create (settings ~port "") >>| Or_error.ok_exn
         in
         let%bind result =
-          Gk_tools.Llm_completions.complete client ~tools:[ tool ] messages
+          Gk_tools_helpers.Llm_completions.complete client ~tools:[ tool ] messages
         in
         print_result result;
         let%map result =
-          Gk_tools.Llm_completions.complete
+          Gk_tools_helpers.Llm_completions.complete
             client
             ~tools:[ tool ]
             ~max_tool_rounds:0

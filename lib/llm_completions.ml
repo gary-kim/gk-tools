@@ -3,6 +3,53 @@ open! Async
 open Deferred.Or_error.Let_syntax
 open Jsonaf.Export
 
+module Settings = struct
+  module Reasoning_effort = struct
+    type t =
+      | None
+      | Low
+      | Medium
+      | High
+      | Xhigh
+    [@@deriving sexp, string ~capitalize:"snake_case"]
+  end
+
+  module Reasoning_summary = struct
+    type t =
+      | Auto
+      | Concise
+      | Detailed
+    [@@deriving sexp, string ~capitalize:"snake_case"]
+  end
+
+  module Max_output_tokens = Validated.Make (struct
+      include Int
+
+      let here = [%here]
+      let validate = Int.validate_lbound ~min:(Incl 16)
+    end)
+
+  module Temperature = Validated.Make (struct
+      include Float
+
+      let here = [%here]
+      let validate = Validate.all [ Float.validate_ordinary; Float.validate_non_negative ]
+    end)
+
+  type t =
+    { url : Model_endpoint.Url.t
+    ; token : Secret_source.t option [@sexp.option]
+    ; model : Model_endpoint.Model.t
+    ; system_prompt : String.Utf8.t option [@sexp.option]
+    ; reasoning_effort : Reasoning_effort.t option [@sexp.option]
+    ; reasoning_summary : Reasoning_summary.t option [@sexp.option]
+    ; max_output_tokens : Max_output_tokens.t option [@sexp.option]
+    ; temperature : Temperature.t option [@sexp.option]
+    ; timeout : Model_endpoint.Timeout.t [@default Model_endpoint.default_timeout]
+    }
+  [@@deriving sexp]
+end
+
 module Utf8 = struct
   include String.Utf8
   include functor Jsonaf.Jsonafable.Of_stringable
@@ -10,12 +57,12 @@ end
 
 module Reasoning = struct
   module Effort = struct
-    include Config.Llm_completions_settings.Reasoning_effort
+    include Settings.Reasoning_effort
     include functor Jsonaf.Jsonafable.Of_stringable
   end
 
   module Summary = struct
-    include Config.Llm_completions_settings.Reasoning_summary
+    include Settings.Reasoning_summary
     include functor Jsonaf.Jsonafable.Of_stringable
   end
 
@@ -59,18 +106,6 @@ module Message = struct
   end
 
   let to_input { role; content } : Input.t = { type_ = Message; role; content }
-end
-
-module Tagged_object = struct
-  module Tag = struct
-    type t = { type_ : string [@key "type"] }
-    [@@deriving of_jsonaf] [@@jsonaf.allow_extra_fields]
-  end
-
-  let of_jsonaf convert json =
-    let { Tag.type_ } = Tag.t_of_jsonaf json in
-    convert (`Array [ `String type_; json ])
-  ;;
 end
 
 module Tool = struct
@@ -488,33 +523,13 @@ end
 
 type t =
   { url : Uri.t
-  ; token : string option
+  ; auth : Bearer_auth.t
   ; timeout : Time_ns.Span.t
   ; system_prompt : Utf8.t option
   ; parameters : Parameters.t
   }
 
-let resolve_token (settings : Config.Llm_completions_settings.t) =
-  Option.value_map settings.token ~default:(return None) ~f:(fun source ->
-    let%bind token =
-      Gk_tools_helpers.Secret_source.resolve source
-      |> Deferred.Or_error.tag ~tag:"LLM token"
-    in
-    let token = String.strip token in
-    let%map () =
-      Result.ok_if_true
-        ((not (String.is_empty token))
-         && String.for_all token ~f:(fun c ->
-           Char.is_print c && not (Char.is_whitespace c)))
-        ~error:
-          (Error.of_string
-             "LLM token must be nonempty printable ASCII and contain no whitespace")
-      |> Deferred.return
-    in
-    Some token)
-;;
-
-let create (settings : Config.Llm_completions_settings.t) =
+let create (settings : Settings.t) =
   let reasoning =
     Option.some_if
       (Option.is_some settings.reasoning_effort
@@ -523,22 +538,20 @@ let create (settings : Config.Llm_completions_settings.t) =
       ; summary = settings.reasoning_summary
       }
   in
-  let%map token = resolve_token settings in
-  { url = Config.Llm_completions_settings.Url.to_uri settings.url
-  ; token
-  ; timeout = Config.Llm_completions_settings.Timeout.raw settings.timeout
+  let%map auth =
+    Bearer_auth.resolve settings.token
+    |> Deferred.Or_error.tag ~tag:"llm_completions token"
+  in
+  { url = Model_endpoint.Url.to_uri settings.url
+  ; auth
+  ; timeout = Model_endpoint.Timeout.raw settings.timeout
   ; system_prompt = settings.system_prompt
   ; parameters =
-      { model = Config.Llm_completions_settings.Model.to_string settings.model
+      { model = Model_endpoint.Model.to_string settings.model
       ; reasoning
       ; max_output_tokens =
-          Option.map
-            settings.max_output_tokens
-            ~f:Config.Llm_completions_settings.Max_output_tokens.raw
-      ; temperature =
-          Option.map
-            settings.temperature
-            ~f:Config.Llm_completions_settings.Temperature.raw
+          Option.map settings.max_output_tokens ~f:Settings.Max_output_tokens.raw
+      ; temperature = Option.map settings.temperature ~f:Settings.Temperature.raw
       }
   }
 ;;
@@ -549,16 +562,8 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
     Option.merge t.system_prompt instructions ~f:(fun system_prompt instructions ->
       Utf8.concat [ system_prompt; Utf8.of_string "\n\n"; instructions ])
   in
-  let redact =
-    Option.value_map t.token ~default:Fn.id ~f:(fun token ->
-      String.substr_replace_all ~pattern:token ~with_:"[REDACTED]")
-  in
-  let headers =
-    let authorization =
-      Option.map t.token ~f:(fun token -> "Authorization", [%string "Bearer %{token}"])
-    in
-    ("Content-Type", "application/json") :: Option.to_list authorization
-  in
+  let redact = Bearer_auth.redact t.auth in
+  let headers = ("Content-Type", "application/json") :: Bearer_auth.headers t.auth in
   let request input =
     let body =
       [%jsonaf_of: Request.t]
@@ -583,7 +588,7 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
       |> Jsonaf.to_string
     in
     let%bind body =
-      Http_client.request ~meth:(Post body) ~headers ~timeout:t.timeout t.url
+      Http_client.request ~redact ~meth:(Post body) ~headers ~timeout:t.timeout t.url
       |> Deferred.Or_error.tag ~tag:"LLM completion request"
     in
     Response.parse body |> Deferred.return
@@ -664,8 +669,5 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
            in
            Ok (`Repeat (input @ history @ output, rounds + 1, reasoning)))
   in
-  Deferred.Result.map_error result ~f:(fun error ->
-    let text = Error.to_string_hum error in
-    let redacted = redact text in
-    if String.equal text redacted then error else Error.of_string redacted)
+  Deferred.Result.map_error result ~f:(Bearer_auth.redact_error t.auth)
 ;;

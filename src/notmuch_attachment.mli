@@ -1,3 +1,3 @@
 open! Core
 
-val tool : message_id:string -> Llm_completions.Tool.t
+val tool : message_id:string -> Gk_tools_helpers.Llm_completions.Tool.t

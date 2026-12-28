@@ -28,6 +28,10 @@
    (max_output_tokens 4096)
    ;; (temperature 0.2)
    (timeout           2m)))
+ (audio_transcriptions (
+   (url https://api.example.com/v1/audio/transcriptions)
+   (token (env TRANSCRIPTION_ENDPOINT_TOKEN))
+   (model your-transcription-model-alias)))
  (classify_mail (
    (system_prompt "These are personal email accounts. Leave correspondence in place unless a destination clearly fits.")
    (destinations (
