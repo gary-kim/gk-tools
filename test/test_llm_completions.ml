@@ -109,7 +109,7 @@ let%expect_test "timeout covers reading the HTTP response body" =
 ;;
 
 let%expect_test "tool rounds preserve output items and return tool errors to the model" =
-  let cache_keys, cache_key_writer = Pipe.create () in
+  let requests, writer = Pipe.create () in
   let tool_turn =
     Jsonaf.of_string
       {|{"status":"completed","output":[
@@ -157,35 +157,48 @@ let%expect_test "tool rounds preserve output items and return tool errors to the
          ; (fun _ -> Jsonaf.to_string tool_turn)
          ]
          ~f:(fun respond (request : Llm_test_wire.Request.t) ->
-           Pipe.write_without_pushback cache_key_writer request.prompt_cache_key;
+           Pipe.write_without_pushback writer request;
            respond request))
       ~f:(fun port ->
         let%bind client =
           Gk_tools_helpers.Llm_completions.create (settings ~port "") >>| Or_error.ok_exn
         in
-        let%bind result =
-          Gk_tools_helpers.Llm_completions.complete client ~tools:[ tool ] messages
-        in
-        print_result result;
-        let%map result =
-          Gk_tools_helpers.Llm_completions.complete
+        let%bind response, history =
+          Gk_tools_helpers.Llm_completions.complete_with_history
             client
+            ~history:Gk_tools_helpers.Llm_completions.History.empty
+            ~tools:[ tool ]
+            messages
+          >>| Or_error.ok_exn
+        in
+        print_result (Ok response);
+        let%map result =
+          Gk_tools_helpers.Llm_completions.complete_with_history
+            client
+            ~history
             ~tools:[ tool ]
             ~max_tool_rounds:0
-            messages
+            [ { role = User; content = String.Utf8.of_string "Follow up" } ]
         in
-        print_result result)
+        print_result (Or_error.map result ~f:fst))
   in
-  Pipe.close cache_key_writer;
-  let%bind keys = Pipe.to_list cache_keys in
-  (match keys with
+  Pipe.close writer;
+  let%bind requests = Pipe.to_list requests in
+  (match requests with
    | [ first; second; third ] ->
+     let #(history, added) = List.split_n third.input (List.length second.input) in
+     let replayed_tool_round = List.equal Jsonaf.exactly_equal history second.input in
+     print_s [%message (replayed_tool_round : bool)];
+     List.iter added ~f:(fun item -> Jsonaf.to_string item |> print_endline);
      print_s
        [%message
          "cache keys"
-           ~reused_within_completion:(String.equal first second : bool)
-           ~distinct_between_completions:(not (String.equal first third) : bool)]
-   | _ -> print_s [%message "unexpected request count" ~count:(List.length keys : int)]);
+           ~reused_within_completion:
+             (String.equal first.prompt_cache_key second.prompt_cache_key : bool)
+           ~distinct_between_completions:
+             (not (String.equal first.prompt_cache_key third.prompt_cache_key) : bool)]
+   | _ ->
+     print_s [%message "unexpected request count" ~count:(List.length requests : int)]);
   [%expect
     {|
     ((key 1))
@@ -198,6 +211,9 @@ let%expect_test "tool rounds preserve output items and return tool errors to the
     ((call_1 (Found)) (call_2 ("Tool error: missing key")))
     (Ok ((content Answer) (reasoning ())))
     (Error ("LLM tool round limit exceeded" (max_tool_rounds 0)))
+    (replayed_tool_round true)
+    {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Answer"}]}
+    {"type":"message","role":"user","content":"Follow up"}
     ("cache keys" (reused_within_completion true)
      (distinct_between_completions true))
     |}];

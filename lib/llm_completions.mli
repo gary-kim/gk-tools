@@ -94,6 +94,21 @@ type t
 
 val create : Settings.t -> t Deferred.Or_error.t
 
+module History : sig
+  type t
+
+  val empty : t
+end
+
+val complete_with_history
+  :  t
+  -> history:History.t
+  -> ?instructions:String.Utf8.t
+  -> ?tools:Tool.t Nonempty_list.t
+  -> ?max_tool_rounds:int
+  -> Message.t Nonempty_list.t
+  -> (Response.t * History.t) Deferred.Or_error.t
+
 val complete
   :  t
   -> ?instructions:String.Utf8.t

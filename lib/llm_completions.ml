@@ -556,7 +556,13 @@ let create (settings : Settings.t) =
   }
 ;;
 
-let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
+module History = struct
+  type t = Request.Input.t list
+
+  let empty = []
+end
+
+let complete_with_history t ~history ?instructions ?tools ?(max_tool_rounds = 8) messages =
   let prompt_cache_key = Uuid_unix.create () |> Uuid.to_string in
   let instructions =
     Option.merge t.system_prompt instructions ~f:(fun system_prompt instructions ->
@@ -637,37 +643,50 @@ let complete t ?instructions ?tools ?(max_tool_rounds = 8) messages =
       |> Option.value_map ~default:(return ()) ~f:(fun name ->
         Deferred.Or_error.error_s [%message "duplicate LLM tool" (name : string)])
     in
-    let input =
+    let messages =
       Nonempty_list.map messages ~f:(fun message ->
         Request.Input.Message (Message.to_input message))
       |> Nonempty_list.to_list
     in
     Deferred.Or_error.repeat_until_finished
-      (input, 0, [])
+      (history @ messages, 0, [])
       (fun (input, rounds, reasoning) ->
-         let%bind parsed = request input in
-         let reasoning = List.rev_append parsed.response.reasoning reasoning in
-         match parsed.tool_calls with
-         | [] ->
-           Response.finish { parsed.response with reasoning = List.rev reasoning }
-           |> Or_error.map ~f:(fun response -> `Finished response)
-           |> Deferred.return
-         | calls ->
-           let%bind () =
-             Result.ok_if_true
-               (rounds < max_tool_rounds)
-               ~error:
-                 (Error.create_s
-                    [%message "LLM tool round limit exceeded" (max_tool_rounds : int)])
-             |> Deferred.return
-           in
-           let%map.Deferred output =
-             Deferred.List.map calls ~how:`Sequential ~f:call_tool
-           in
-           let history =
-             List.map parsed.output ~f:(fun item -> Request.Input.Output_item item)
-           in
-           Ok (`Repeat (input @ history @ output, rounds + 1, reasoning)))
+        let%bind parsed = request input in
+        let reasoning = List.rev_append parsed.response.reasoning reasoning in
+        let output =
+          List.map parsed.output ~f:(fun item -> Request.Input.Output_item item)
+        in
+        match parsed.tool_calls with
+        | [] ->
+          Response.finish { parsed.response with reasoning = List.rev reasoning }
+          |> Or_error.map ~f:(fun response -> `Finished (response, input @ output))
+          |> Deferred.return
+        | calls ->
+          let%bind () =
+            Result.ok_if_true
+              (rounds < max_tool_rounds)
+              ~error:
+                (Error.create_s
+                   [%message "LLM tool round limit exceeded" (max_tool_rounds : int)])
+            |> Deferred.return
+          in
+          let%map.Deferred tool_outputs =
+            Deferred.List.map calls ~how:`Sequential ~f:call_tool
+          in
+          Ok (`Repeat (input @ output @ tool_outputs, rounds + 1, reasoning)))
   in
   Deferred.Result.map_error result ~f:(Bearer_auth.redact_error t.auth)
+;;
+
+let complete t ?instructions ?tools ?max_tool_rounds messages =
+  let%map response, _ =
+    complete_with_history
+      t
+      ~history:History.empty
+      ?instructions
+      ?tools
+      ?max_tool_rounds
+      messages
+  in
+  response
 ;;
