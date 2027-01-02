@@ -158,9 +158,12 @@ esac
     let args = [ "misc"; "classify-mail"; "-folder"; "INBOX"; "-file"; source; "-yes" ] in
     let answer = ref (Answer.Folder "Receipts") in
     let actual_auth = ref None in
+    let sessions = String.Table.create () in
     let received = ref [] in
     let handler ~body _ request =
-      actual_auth := Cohttp.Header.get (Cohttp.Request.headers request) "authorization";
+      let headers = Cohttp.Request.headers request in
+      actual_auth := Cohttp.Header.get headers "authorization";
+      Option.iter (Cohttp.Header.get headers "x-session-id") ~f:(Hashtbl.incr sessions);
       let%bind body = Cohttp_async.Body.to_string body in
       let json = Jsonaf.of_string body in
       let message = Jsonaf.member_exn "input" json |> Jsonaf.list_exn |> List.hd_exn in
@@ -381,6 +384,7 @@ esac
           "malformed MIME"
             ~rejected:(Result.is_error output.exit_status : bool)
             ~model_calls:(List.length !received - calls_before : int)];
+      Hashtbl.clear sessions;
       let%bind output = run [%string "%{email}caf\233\n"] (args @ [ "-dry-run" ]) in
       ignore (success_exn output : string);
       print_s
@@ -401,6 +405,10 @@ esac
       let%bind output = run batch (args @ [ "-dry-run" ]) in
       ignore (success_exn output : string);
       let%map token_calls = Reader.file_contents (dir ^/ "token-calls") in
+      let requests_per_session =
+        Hashtbl.data sessions |> List.sort ~compare:Int.compare
+      in
+      print_s [%message (requests_per_session : int list)];
       print_s
         [%message (token_calls : string) ~authorization:(!actual_auth : string option)]))
 ;;
@@ -540,6 +548,7 @@ let%expect_test "gateway classification, dry run, and token sources" =
      \nAttachment (contents omitted): notes.txt; text/plain; name=notes.txt")
     ("malformed MIME" (rejected true) (model_calls 0))
     ("invalid UTF-8" (normalized true))
+    (requests_per_session (1 2))
     ((token_calls x) (authorization ("Bearer test-secret")))
     |}];
   return ()

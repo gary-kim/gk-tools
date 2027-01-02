@@ -562,14 +562,27 @@ module History = struct
   let empty = []
 end
 
-let complete_with_history t ~history ?instructions ?tools ?(max_tool_rounds = 8) messages =
+let default_session_id = lazy (Uuid_unix.create ())
+
+let complete_with_history
+  t
+  ~history
+  ?(session_id = force default_session_id)
+  ?instructions
+  ?tools
+  ?(max_tool_rounds = 8)
+  messages
+  =
   let prompt_cache_key = Uuid_unix.create () |> Uuid.to_string in
   let instructions =
     Option.merge t.system_prompt instructions ~f:(fun system_prompt instructions ->
       Utf8.concat [ system_prompt; Utf8.of_string "\n\n"; instructions ])
   in
   let redact = Bearer_auth.redact t.auth in
-  let headers = ("Content-Type", "application/json") :: Bearer_auth.headers t.auth in
+  let headers =
+    [ "Content-Type", "application/json"; "X-Session-ID", Uuid.to_string session_id ]
+    @ Bearer_auth.headers t.auth
+  in
   let request input =
     let body =
       [%jsonaf_of: Request.t]
@@ -678,11 +691,12 @@ let complete_with_history t ~history ?instructions ?tools ?(max_tool_rounds = 8)
   Deferred.Result.map_error result ~f:(Bearer_auth.redact_error t.auth)
 ;;
 
-let complete t ?instructions ?tools ?max_tool_rounds messages =
+let complete t ?session_id ?instructions ?tools ?max_tool_rounds messages =
   let%map response, _ =
     complete_with_history
       t
       ~history:History.empty
+      ?session_id
       ?instructions
       ?tools
       ?max_tool_rounds

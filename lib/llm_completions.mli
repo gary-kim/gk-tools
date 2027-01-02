@@ -103,6 +103,7 @@ end
 val complete_with_history
   :  t
   -> history:History.t
+  -> ?session_id:Uuid.t
   -> ?instructions:String.Utf8.t
   -> ?tools:Tool.t Nonempty_list.t
   -> ?max_tool_rounds:int
@@ -111,6 +112,7 @@ val complete_with_history
 
 val complete
   :  t
+  -> ?session_id:Uuid.t
   -> ?instructions:String.Utf8.t
   -> ?tools:Tool.t Nonempty_list.t
   -> ?max_tool_rounds:int

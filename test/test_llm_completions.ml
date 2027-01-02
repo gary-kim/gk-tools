@@ -30,10 +30,9 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
   let handler ~body _ request =
     print_s [%sexp (Cohttp.Request.meth request : Cohttp.Code.meth)];
     print_endline (Uri.path (Cohttp.Request.uri request));
-    print_s
-      [%sexp
-        (Cohttp.Header.get (Cohttp.Request.headers request) "authorization"
-         : string option)];
+    let headers = Cohttp.Request.headers request in
+    print_s [%sexp (Cohttp.Header.get headers "authorization" : string option)];
+    print_s [%sexp (Cohttp.Header.get headers "x-session-id" : string option)];
     let%bind body = Cohttp_async.Body.to_string body in
     let request = Jsonaf.of_string body |> [%of_jsonaf: Llm_test_wire.Request.t] in
     String.substr_replace_all body ~pattern:request.prompt_cache_key ~with_:"<cache-key>"
@@ -61,6 +60,7 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
       let%map result =
         Gk_tools_helpers.Llm_completions.complete
           client
+          ~session_id:Uuid.nil
           ~instructions:(String.Utf8.of_string "Choose a folder")
           messages
       in
@@ -71,6 +71,7 @@ let%expect_test "POST uses configured endpoint, auth and generation options" =
     POST
     /custom/v1/responses
     ("Bearer test-secret")
+    (00000000-0000-0000-0000-000000000000)
     {"input":[{"type":"message","role":"user","content":"An email"}],"instructions":"Shared LLM context\n\nChoose a folder","model":"gateway-alias","stream":false,"store":false,"background":false,"reasoning":{"effort":"low","summary":"auto"},"max_output_tokens":4096,"temperature":0.25,"prompt_cache_key":"<cache-key>"}
     (Ok ((content Receipts) (reasoning ("An invoice"))))
     |}];

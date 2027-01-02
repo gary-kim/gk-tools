@@ -80,7 +80,8 @@ let add_url_credentials headers url =
   | _ -> headers
 ;;
 
-let user_agent = lazy [%string "libcurl/%{(Curl.version_info ()).version}"]
+(* TODO: Should this use the git hash? *)
+let user_agent = "gk-tools/0.0.0"
 let disable_expect_continue = "Expect:"
 
 (* libcurl resends a request, even a POST, if a reused connection turns out to be dead. *)
@@ -92,7 +93,7 @@ let disable_connection_reuse curl =
 let configure curl ~meth ~url ~headers ~timeout =
   Curl.set_url curl (Uri.with_userinfo url None |> Uri.to_string);
   Method.configure meth curl;
-  Curl.set_useragent curl (force user_agent);
+  Curl.set_useragent curl user_agent;
   Curl.set_httpheader
     curl
     (disable_expect_continue
