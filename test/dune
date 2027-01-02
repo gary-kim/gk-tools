@@ -10,6 +10,7 @@
   async
   cohttp
   cohttp-async
+  email_message.kernel
   file_path
   filesystem.async
   jsonaf

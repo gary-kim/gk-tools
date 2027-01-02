@@ -33,8 +33,7 @@ let resolve_credentials ~server_url ~username ~password ~sexp_config =
   in
   let%map password =
     Option.value_map password_source ~default:(return None) ~f:(fun source ->
-      Gk_tools_helpers.Secret_source.resolve source
-      |> Deferred.Or_error.tag ~tag:"CalDAV password"
+      Gk_tools_helpers.Secret_source.resolve source ~name:"CalDAV password"
       |> Deferred.Or_error.map ~f:Option.some)
   in
   { Credentials.server_url; username; password }

@@ -5,13 +5,6 @@ open Jsonaf.Export
 
 let max_message_bytes = 100_000
 
-module Max_concurrent_jobs = Validated.Make (struct
-    include Int
-
-    let here = [%here]
-    let validate = Int.validate_positive
-  end)
-
 module Message = struct
   module Message_id = struct
     module Cfws = struct
@@ -58,10 +51,19 @@ module Message = struct
     ;;
   end
 
-  type t =
-    { content : String.Utf8.t
+  module Content = struct
+    type t =
+      { text : String.Utf8.t
+      ; attachment_tool : (Gk_tools_helpers.Llm_completions.Tool.t[@sexp.opaque]) option
+      }
+    [@@deriving sexp_of]
+  end
+
+  type 'source t =
+    { source : 'source
     ; subject : string option
     ; message_id : string option
+    ; content : Content.t Or_error.t
     }
   [@@deriving sexp_of]
 
@@ -86,7 +88,7 @@ module Message = struct
       Option.some_if (String.Caseless.equal (String.strip key) name) (String.strip value))
   ;;
 
-  let of_raw raw =
+  let of_raw ~source ~attachment_tool raw =
     let headers = unfolded_headers raw in
     let subject =
       header headers ~name:"Subject"
@@ -155,58 +157,74 @@ module Message = struct
                [ Email_message_kernel.Bigstring_shared.to_string body ])
            else Ok [])
     in
-    let open Or_error.Let_syntax in
-    let%bind body =
-      Or_error.try_with_join (fun () -> Email_message_kernel.of_string raw |> sections)
-      |> Or_error.tag_s
-           ~tag:
-             [%message
-               "could not prepare email"
-                 (subject : string option)
-                 (message_id : string option)]
+    let content =
+      let%bind.Or_error body, attachment_tool =
+        Or_error.try_with_join (fun () ->
+          let email = Email_message_kernel.of_string raw in
+          let%map.Or_error body = sections email in
+          let tool = attachment_tool ~message_id email in
+          body, tool)
+        |> Or_error.tag_s
+             ~tag:
+               [%message
+                 "could not prepare email"
+                   (subject : string option)
+                   (message_id : string option)]
+      in
+      let raw_headers =
+        String.split_lines raw
+        |> List.take_while ~f:(Fn.non String.is_empty)
+        |> String.concat ~sep:"\n"
+      in
+      let body = String.concat body ~sep:"\n\n" in
+      let text = String.Utf8.sanitize [%string "%{raw_headers}\n\n%{body}"] in
+      [%log.debug
+        "prepared email"
+          (subject : string option)
+          (message_id : string option)
+          ~raw_bytes:(String.length raw : int)
+          ~prepared_bytes:(String.length (String.Utf8.to_string text) : int)];
+      let%map.Or_error () =
+        Result.ok_if_true
+          (String.length (String.Utf8.to_string text) <= max_message_bytes)
+          ~error:
+            (Error.create_s
+               [%message
+                 "email text is too large to classify"
+                   (subject : string option)
+                   (message_id : string option)
+                   ~bytes:(String.length (String.Utf8.to_string text) : int)
+                   (max_message_bytes : int)])
+      in
+      { Content.text; attachment_tool }
     in
-    let raw_headers =
-      String.split_lines raw
-      |> List.take_while ~f:(Fn.non String.is_empty)
-      |> String.concat ~sep:"\n"
-    in
-    let body = String.concat body ~sep:"\n\n" in
-    let content = String.Utf8.sanitize [%string "%{raw_headers}\n\n%{body}"] in
-    [%log.debug
-      "prepared email"
-        (subject : string option)
-        (message_id : string option)
-        ~raw_bytes:(String.length raw : int)
-        ~prepared_bytes:(String.length (String.Utf8.to_string content) : int)];
-    let%map () =
-      Result.ok_if_true
-        (String.length (String.Utf8.to_string content) <= max_message_bytes)
-        ~error:
-          (Error.create_s
-             [%message
-               "email text is too large to classify"
-                 (subject : string option)
-                 (message_id : string option)
-                 ~bytes:(String.length (String.Utf8.to_string content) : int)
-                 (max_message_bytes : int)])
-    in
-    { content; subject; message_id }
+    { source; subject; message_id; content }
   ;;
 
   let list_of_pipe input =
+    let attachment_tool ~message_id _ =
+      Option.map message_id ~f:(fun message_id -> Mail_attachment.of_notmuch ~message_id)
+    in
     (if String.is_prefix input ~prefix:"From "
      then
        Re.split_delim (force mbox_separator) input
        |> List.filter ~f:(Fn.non String.is_empty)
      else [ input ])
-    |> List.map ~f:of_raw
+    |> List.map ~f:(of_raw ~source:() ~attachment_tool)
+  ;;
+
+  let of_imap ~uid raw =
+    of_raw
+      ~source:uid
+      ~attachment_tool:(fun ~message_id:_ -> Mail_attachment.of_email)
+      raw
   ;;
 end
 
 module Target = struct
   type t =
     | No_match
-    | Folder of File_path.Relative.t
+    | Folder of Mail_folder.t
   [@@deriving sexp_of]
 end
 
@@ -243,7 +261,7 @@ module Decision = struct
         Nonempty_list.find
           destinations
           ~f:(fun (destination : Config.Classify_mail_settings.Destination.t) ->
-            String.equal (File_path.Relative.to_string destination.folder) name)
+            String.equal (Mail_folder.to_string destination.folder) name)
         |> Or_error.of_option_lazy_sexp
              ~error:[%lazy_message "LLM returned an unknown folder" (name : string)]
         |> Or_error.map ~f:(fun destination -> Target.Folder destination.folder))
@@ -256,7 +274,7 @@ module Classification = struct
   type t =
     { subject : string option
     ; message_id : string option
-    ; target_folder : File_path.Relative.t option
+    ; target_folder : Mail_folder.t option
     ; reason : String.Utf8.t
     }
   [@@deriving sexp_of]
@@ -275,6 +293,11 @@ end
 
 module Maildir = struct
   let mbsync_uid = lazy (Re.compile Re.(seq [ str ",U="; rep1 digit ]))
+
+  let of_folder folder =
+    Or_error.try_with (fun () ->
+      Mail_folder.to_string folder |> File_path.Relative.of_string)
+  ;;
 
   let folder_dir file =
     Option.bind (File_path.Absolute.dirname file) ~f:File_path.Absolute.dirname
@@ -369,7 +392,7 @@ let system_prompt (settings : Config.Classify_mail_settings.t) =
     Nonempty_list.map
       settings.destinations
       ~f:(fun ({ folder; description } : Config.Classify_mail_settings.Destination.t) ->
-        [%string "%{folder#File_path.Relative}: %{description}"])
+        [%string "%{folder#Mail_folder}: %{description}"])
     |> Nonempty_list.to_list
     |> String.concat ~sep:"\n"
   in
@@ -389,22 +412,20 @@ Set "reason" to a short, one-sentence explanation of the classification.|}]
     String.Utf8.concat [ system_prompt; String.Utf8.of_string "\n\n"; instructions ])
 ;;
 
-let classify ~llm ~(settings : Config.Classify_mail_settings.t) (message : Message.t) =
-  let tools =
-    Option.map message.message_id ~f:(fun message_id ->
-      Nonempty_list.singleton (Notmuch_attachment.tool ~message_id))
-  in
+let classify ~llm ~(settings : Config.Classify_mail_settings.t) (message : _ Message.t) =
+  let%bind { text; attachment_tool } = Deferred.return message.content in
+  let tools = Option.map attachment_tool ~f:Nonempty_list.singleton in
   let%bind response =
     Gk_tools_helpers.Llm_completions.complete
       llm
       ?tools
       ~instructions:(system_prompt settings)
-      [ { role = User; content = message.content } ]
+      [ { role = User; content = text } ]
   in
   Decision.of_response ~destinations:settings.destinations response |> Deferred.return
 ;;
 
-let move_to ~root ~folder ~destination_folder (message : Message.t) =
+let move_to ~root ~folder ~destination_folder (message : unit Message.t) =
   let%bind message_id =
     Or_error.of_option message.message_id ~error:(Error.of_string "no Message-ID")
     |> Deferred.return
@@ -425,13 +446,7 @@ let move_to ~root ~folder ~destination_folder (message : Message.t) =
     ~f:(Maildir.move ~destination_dir:(File_path.Absolute.append root destination_folder))
 ;;
 
-let report ~completed ~total (message : Message.t Or_error.t) result =
-  let subject, message_id =
-    Option.value_map
-      (Result.ok message)
-      ~default:(None, None)
-      ~f:(fun ({ subject; message_id; _ } : Message.t) -> subject, message_id)
-  in
+let report ~completed ~total ({ subject; message_id; _ } : _ Message.t) result =
   match result with
   | Error error ->
     [%log.info
@@ -446,14 +461,153 @@ let report ~completed ~total (message : Message.t Or_error.t) result =
     [%log.info "" (completed : int) (total : int) (classification : Classification.t)]
 ;;
 
-let confirm_moves ~yes count =
+let confirm_moves ~yes ~fallback folders =
+  let to_fallback =
+    Option.bind fallback ~f:(fun fallback ->
+      let count = List.count folders ~f:(Mail_folder.equal fallback) in
+      Option.some_if
+        (count > 0)
+        [%string ", %{count#Int} of them to the fallback %{fallback#Mail_folder}"])
+    |> Option.value ~default:""
+  in
+  let count = List.length folders in
   Confirm.ask
     ~yes
-    ~prompt:[%string "Move %{count#Int} message(s) to the proposed folders?"]
+    ~prompt:
+      [%string "Move %{count#Int} message(s) to the proposed folders%{to_fallback}?"]
 ;;
 
-let run ~folder ~files ~max_concurrent_jobs ~dry_run ~yes ~pager =
+module Options = struct
+  type t =
+    { folder : Mail_folder.t
+    ; fallback : Mail_folder.t option
+    ; max_concurrent_jobs : int
+    ; dry_run : bool
+    ; yes : bool
+    ; pager : string
+    }
+
+  let param =
+    let%map_open.Command folder =
+      flag "folder" (required Mail_folder.arg_type) ~doc:"FOLDER source folder"
+    and fallback =
+      flag
+        "fallback"
+        (optional Mail_folder.arg_type)
+        ~doc:"FOLDER move messages here if they match no folder or can't be classified"
+    and max_concurrent_jobs =
+      flag_optional_with_default_doc_sexp
+        "jobs"
+        int
+        [%sexp_of: int]
+        ~default:8
+        ~doc:"N classify up to N emails at once"
+    and dry_run =
+      flag
+        "dry-run"
+        no_arg
+        ~doc:" send mail to the model and review decisions without moving messages"
+    and yes = Confirm.yes_param
+    and pager =
+      flag_optional_with_default_doc_string
+        "pager"
+        string
+        Fn.id
+        ~default:"less -R"
+        ~doc:"COMMAND pager for reviewing classifications"
+    in
+    { folder; fallback; max_concurrent_jobs; dry_run; yes; pager }
+  ;;
+end
+
+let destinations
+  (settings : Config.Classify_mail_settings.t)
+  ~fallback
+  ~source
+  ~of_folder
+  ~equal
+  =
+  Nonempty_list.map settings.destinations ~f:(fun { folder; _ } -> folder)
+  |> Nonempty_list.append _ (Option.to_list fallback)
+  |> Nonempty_list.map ~f:(fun folder ->
+    let%map.Or_error destination = of_folder folder in
+    folder, destination)
+  |> Nonempty_list.combine_or_errors
+  |> Or_error.map
+       ~f:
+         (Nonempty_list.filter ~f:(fun (_, destination) -> not (equal destination source)))
+;;
+
+let review
+  { Options.fallback; max_concurrent_jobs; dry_run; yes; pager; _ }
+  ~llm
+  ~settings
+  ~destinations
+  messages
+  =
+  let total = List.length messages in
+  let completed = ref 0 in
+  [%log.info "classifying mail" (dry_run : bool) ~messages:(total : int)];
+  let%bind.Deferred results =
+    Deferred.List.map
+      messages
+      ~how:(`Max_concurrent_jobs max_concurrent_jobs)
+      ~f:(fun message ->
+        let%map.Deferred result = classify ~llm ~settings message in
+        Int.incr completed;
+        report ~completed:!completed ~total message result;
+        message, result)
+  in
+  let moves =
+    List.filter_map results ~f:(fun (message, result) ->
+      let%bind.Option folder =
+        match (result : Decision.t Or_error.t) with
+        | Ok { target = Folder folder; _ } -> Some folder
+        | Ok { target = No_match; _ } | Error _ -> fallback
+      in
+      List.find destinations ~f:(fun (name, _) -> Mail_folder.equal name folder)
+      |> Option.map ~f:(fun destination -> message, destination))
+  in
+  [%log.debug
+    "planned moves"
+      ~moves:
+        (List.map moves ~f:(fun ((message : _ Message.t), (folder, _)) ->
+           message.message_id, folder)
+         : (string option * Mail_folder.t) list)];
+  let%bind.Deferred () = Log.Global.flushed () in
+  let%bind () =
+    Deferred.Or_error.try_with ~extract_exn:true (fun () ->
+      List.map results ~f:(fun ((message : _ Message.t), result) ->
+        let classification =
+          let%map.Or_error (decision : Decision.t) = result in
+          Classification.of_decision
+            ~subject:message.subject
+            ~message_id:message.message_id
+            decision
+        in
+        [%sexp (classification : Classification.t Or_error.t)])
+      |> [%sexp_of: Sexp.t list]
+      |> Sexp.to_string_hum
+      |> Async_interactive.show_string_with_pager ~pager)
+  in
+  let%bind () =
+    (match fallback, results with
+     | Some _, _ | None, [] -> Ok ()
+     | None, _ -> Or_error.find_map_ok results ~f:snd |> Or_error.ignore_m)
+    |> Deferred.return
+  in
+  let%map approved =
+    if dry_run || List.is_empty moves
+    then return false
+    else
+      List.map moves ~f:(fun (_, (folder, _)) -> folder) |> confirm_moves ~yes ~fallback
+  in
+  Bool.select approved moves []
+;;
+
+let run_maildir (options : Options.t) ~files =
   Log.Global.set_output [ Log.Output.stderr ~format:`Sexp_hum () ];
+  let%bind folder = Maildir.of_folder options.folder |> Deferred.return in
   let%bind root = Maildir.account_root ~folder ~files |> Deferred.return in
   let%bind settings, llm = configured_settings ()
   and input =
@@ -469,95 +623,43 @@ let run ~folder ~files ~max_concurrent_jobs ~dry_run ~yes ~pager =
       and input = Pipe.to_list chunks in
       String.concat input)
   in
-  let messages = Message.list_of_pipe input in
-  let total = List.length messages in
-  let completed = ref 0 in
-  [%log.info "classifying mail" (dry_run : bool) ~messages:(total : int)];
-  let%bind.Deferred results =
-    Deferred.List.map
-      messages
-      ~how:(`Max_concurrent_jobs (Max_concurrent_jobs.raw max_concurrent_jobs))
-      ~f:(fun message ->
-        let%map.Deferred result =
-          let%bind message = Deferred.return message in
-          classify ~llm ~settings message
-        in
-        Int.incr completed;
-        report ~completed:!completed ~total message result;
-        message, result)
+  let%bind destinations =
+    destinations
+      settings
+      ~fallback:options.fallback
+      ~source:folder
+      ~of_folder:Maildir.of_folder
+      ~equal:File_path.Relative.equal
+    |> Deferred.return
   in
-  let moves =
-    List.filter_map results ~f:(fun (message, result) ->
-      let%bind.Option message = Result.ok message in
-      let%bind.Option (decision : Decision.t) = Result.ok result in
-      match decision.target with
-      | No_match -> None
-      | Folder destination_folder ->
-        Option.some_if
-          (not (File_path.Relative.equal destination_folder folder))
-          (message, destination_folder))
-  in
-  [%log.debug
-    "planned moves"
-      ~moves:
-        (List.map moves ~f:(fun (message, destination) -> message.message_id, destination)
-         : (string option * File_path.Relative.t) list)];
-  let%bind.Deferred () = Log.Global.flushed () in
-  let%bind () =
-    Deferred.Or_error.try_with ~extract_exn:true (fun () ->
-      List.map results ~f:(fun (message, result) ->
-        let classification =
-          let%bind.Or_error (message : Message.t) = message in
-          let%map.Or_error (decision : Decision.t) = result in
-          Classification.of_decision
-            ~subject:message.subject
-            ~message_id:message.message_id
-            decision
-        in
-        [%sexp (classification : Classification.t Or_error.t)])
-      |> [%sexp_of: Sexp.t list]
-      |> Sexp.to_string_hum
-      |> Async_interactive.show_string_with_pager ~pager)
-  in
-  let%bind approved =
-    if dry_run || List.is_empty moves
-    then return false
-    else confirm_moves ~yes (List.length moves)
+  let%bind moves =
+    review options ~llm ~settings ~destinations (Message.list_of_pipe input)
   in
   let%map.Deferred move_results =
-    if not approved
-    then Deferred.return []
-    else
-      Deferred.List.map moves ~how:`Sequential ~f:(fun (message, destination_folder) ->
+    Deferred.List.map
+      moves
+      ~how:`Sequential
+      ~f:(fun (message, (name, destination_folder)) ->
         let%map.Deferred result = move_to ~root ~folder ~destination_folder message in
         Result.iter_error result ~f:(fun error ->
           [%log.info
             "move failed"
               ~subject:(message.subject : string option)
-              (destination_folder : File_path.Relative.t)
+              ~destination_folder:(name : Mail_folder.t)
               (error : Error.t)]);
         result)
   in
-  if approved
+  if not (List.is_empty moves)
   then
     [%log.info "moves completed" ~moved:(List.count move_results ~f:Result.is_ok : int)];
-  let classification_result =
-    match results with
-    | [] -> Ok ()
-    | _ -> Or_error.find_map_ok results ~f:snd |> Or_error.ignore_m
-  in
-  classification_result :: move_results |> Or_error.combine_errors_unit
+  Or_error.combine_errors_unit move_results
 ;;
 
 let command =
   Command.async_or_error
     ~extract_exn:true
     ~summary:"Classify piped emails and confirm before moving them to configured folders"
-    (let%map_open.Command folder =
-       flag
-         "folder"
-         (required File_path.Relative.arg_type)
-         ~doc:"FOLDER aerc folder the piped emails are in"
+    (let%map_open.Command options = Options.param
      and files =
        flag
          "file"
@@ -566,23 +668,83 @@ let command =
                File_path.arg_type
                ~f:Filesystem_core.make_absolute_under_cwd))
          ~doc:"FILE a file of the selected email (repeat for each of its files)"
-     and max_concurrent_jobs =
-       flag_optional_with_default_doc_sexp
-         "jobs"
-         (Command.Arg_type.map int ~f:Max_concurrent_jobs.create_exn)
-         [%sexp_of: Max_concurrent_jobs.t]
-         ~default:(Max_concurrent_jobs.create_exn 8)
-         ~doc:"N classify up to N emails at once"
-     and dry_run =
-       flag "dry-run" no_arg ~doc:" classify without moving; log decisions and progress"
-     and yes = Confirm.yes_param
-     and pager =
-       flag_optional_with_default_doc_string
-         "pager"
-         string
-         Fn.id
-         ~default:"less -R"
-         ~doc:"COMMAND pager for reviewing classifications"
      and () = Log.Global.set_level_via_param () in
-     fun () -> run ~folder ~files ~max_concurrent_jobs ~dry_run ~yes ~pager)
+     fun () -> run_maildir options ~files)
+;;
+
+let run_imap (options : Options.t) ~llm ~settings ~destinations ~limit imap =
+  let%bind uids = Imap.newest imap ~limit in
+  let%bind messages =
+    Deferred.Or_error.List.map uids ~how:`Sequential ~f:(fun uid ->
+      let%map raw = Imap.fetch imap uid in
+      Message.of_imap ~uid raw)
+  in
+  let%bind moves = review options ~llm ~settings ~destinations messages in
+  Deferred.Or_error.List.iter
+    moves
+    ~how:`Sequential
+    ~f:(fun (message, (_, destination)) -> Imap.move imap message.source ~destination)
+;;
+
+let imap_command =
+  let server_arg =
+    Command.Arg_type.create (fun host ->
+      if String.mem host ':'
+      then Host_and_port.of_string host
+      else Host_and_port.create ~host ~port:993)
+  in
+  Command.async_or_error
+    ~extract_exn:true
+    ~summary:"Classify recent IMAP messages and confirm before moving them on the server"
+    (let%map_open.Command options = Options.param
+     and server =
+       flag
+         "server"
+         (required server_arg)
+         ~doc:"HOST[:PORT] IMAP server (implicit TLS, default port 993)"
+     and username = flag "username" (required string) ~doc:"USER authentication username"
+     and password =
+       Gk_tools_helpers.Secret_source.param
+         ~prefix:"password"
+         ~doc:"IMAP password"
+         ~if_nothing_chosen:Raise
+         ()
+     and delimiter =
+       flag_optional_with_default_doc_string
+         "delimiter"
+         char
+         Char.to_string
+         ~default:'.'
+         ~doc:"CHAR IMAP folder separator"
+     and limit =
+       flag_optional_with_default_doc_sexp
+         "limit"
+         int
+         [%sexp_of: int]
+         ~default:10
+         ~doc:"N newest undeleted messages by UID"
+     and () = Log.Global.set_level_via_param () in
+     fun () ->
+       Log.Global.set_output [ Log.Output.stderr ~format:`Sexp_hum () ];
+       let%bind settings, llm = configured_settings ()
+       and password =
+         Gk_tools_helpers.Secret_source.resolve password ~name:"IMAP password"
+       in
+       let of_folder = Imap.Mailbox.of_folder ~delimiter in
+       let%bind mailbox = of_folder options.folder |> Deferred.return in
+       let%bind destinations =
+         destinations
+           settings
+           ~fallback:options.fallback
+           ~source:mailbox
+           ~of_folder
+           ~equal:Imap.Mailbox.equal
+         |> Deferred.return
+       in
+       Imap.with_mailbox
+         ~server
+         ~username
+         ~password
+         ~mailbox
+         ~f:(run_imap options ~llm ~settings ~destinations ~limit))
 ;;

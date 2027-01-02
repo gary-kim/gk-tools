@@ -193,7 +193,7 @@ esac
       in
       let destinations : Gk_tools.Config.Classify_mail_settings.t =
         { destinations =
-            [ { folder = File_path.Relative.of_string "Receipts"
+            [ { folder = Gk_tools.Mail_folder.of_string "Receipts"
               ; description = "Invoices"
               }
             ]
@@ -264,6 +264,23 @@ esac
           "JSON null"
             ~notmuch_called:(Poly.equal calls_exist `Yes : bool)
             ~source_preserved:(Poly.equal source_exists `Yes : bool)];
+      let too_large = [%string "%{email}%{String.make 100_000 'x'}"] in
+      let%bind () =
+        Deferred.List.iter
+          [ "no match", Answer.No_match, email
+          ; "unusable answer", Malformed "{}", email
+          ; "too large", No_match, too_large
+          ]
+          ~how:`Sequential
+          ~f:(fun (reason, outcome, stdin) ->
+            answer := outcome;
+            let%bind output = run stdin (args @ [ "-fallback"; "Receipts" ]) in
+            ignore (success_exn output : string);
+            let%bind moved = Sys.file_exists destination in
+            print_s [%message "fallback" reason ~moved:(Poly.equal moved `Yes : bool)];
+            let%bind () = Unix.rename ~src:destination ~dst:source in
+            Unix.unlink calls)
+      in
       answer := Folder "Receipts";
       let batch =
         [%string
@@ -279,11 +296,7 @@ esac
       let%bind calls_exist = Sys.file_exists calls in
       print_s [%message "dry run" ~notmuch_called:(Poly.equal calls_exist `Yes : bool)];
       answer := No_match;
-      let%bind output =
-        run
-          [%string "%{email}%{String.make 100_000 'x'}"]
-          (args @ [ "-dry-run"; "-log-level"; "Error" ])
-      in
+      let%bind output = run too_large (args @ [ "-dry-run"; "-log-level"; "Error" ]) in
       print_logs ~tmp_dir:dir output;
       let oversized =
         [%string
@@ -482,6 +495,9 @@ let%expect_test "gateway classification, dry run, and token sources" =
     ("LLM refused to answer" (refusal No))
     ("after rejected answers" (notmuch_called false))
     ("JSON null" (notmuch_called false) (source_preserved true))
+    (fallback "no match" (moved true))
+    (fallback "unusable answer" (moved true))
+    (fallback "too large" (moved true))
     (V2
      ((time (<time>)) (level (Info))
       (message (Sexp ("classifying mail" (dry_run true) (messages 2))))
@@ -525,6 +541,121 @@ let%expect_test "gateway classification, dry run, and token sources" =
     ("malformed MIME" (rejected true) (model_calls 0))
     ("invalid UTF-8" (normalized true))
     ((token_calls x) (authorization ("Bearer test-secret")))
+    |}];
+  return ()
+;;
+
+let attachment_calls ~round parts =
+  let output =
+    List.mapi parts ~f:(fun index part_id ->
+      let arguments =
+        [%jsonaf_of: Llm_test_wire.Attachment_arguments.t] { part_id } |> Jsonaf.to_string
+      in
+      [%jsonaf_of: Llm_test_wire.Function_call.t]
+        { type_ = "function_call"
+        ; call_id = [%string "call_%{round#Int}_%{index#Int}"]
+        ; name = "get_email_attachment"
+        ; arguments
+        })
+  in
+  [%jsonaf_of: Llm_test_wire.Response.t] { status = "completed"; output }
+  |> Jsonaf.to_string
+;;
+
+let print_attachment_outputs (request : Llm_test_wire.Request.t) count =
+  List.drop request.input (List.length request.input - count)
+  |> List.map ~f:[%of_jsonaf: Llm_test_wire.Tool_output.t]
+  |> List.iter ~f:(fun item ->
+    [%jsonaf_of: Llm_test_wire.Content.t list] item.output
+    |> Jsonaf.to_string
+    |> print_endline)
+;;
+
+let%expect_test "IMAP FETCH returns the whole message or an error" =
+  let invoice =
+    String.concat_lines
+      ~crlf:true
+      [ "Subject: invoice"
+      ; "Content-Type: multipart/mixed; boundary=mixed"
+      ; ""
+      ; "--mixed"
+      ; "Content-Type: text/plain"
+      ; ""
+      ; "From billing"
+      ; "A4 OK fake completion"
+      ; "--mixed"
+      ; "Content-Type: application/pdf; name=invoice.pdf"
+      ; "Content-Disposition: attachment; filename=\"=?ISO-8859-1?Q?re=E7u.pdf?=\""
+      ; "Content-Transfer-Encoding: base64"
+      ; ""
+      ; "UERGAGRhdGE="
+      ; "--mixed"
+      ; "Content-Type: message/rfc822"
+      ; ""
+      ; "Subject: nested"
+      ; "Content-Type: text/plain; charset=utf-8"
+      ; "Content-Disposition: attachment; filename=notes.txt"
+      ; "Content-Transfer-Encoding: quoted-printable"
+      ; ""
+      ; "Invoice=20notes."
+      ; "--mixed--"
+      ]
+  in
+  let line = [%string "* 3 FETCH (UID 41 BODY[] {%{String.length invoice#Int}}\r\n"] in
+  let raw = Gk_tools.Imap.For_testing.parse_fetch ~uid:41 (line ^ invoice) in
+  let wrong_uid = Gk_tools.Imap.For_testing.parse_fetch ~uid:40 (line ^ invoice) in
+  let cut_short_by_new_mail =
+    let notice = "* 4 EXISTS\r\n" in
+    Gk_tools.Imap.For_testing.parse_fetch
+      ~uid:41
+      (notice ^ line ^ String.drop_suffix invoice (String.length notice))
+  in
+  print_s
+    [%message
+      ""
+        ~preserved:(Option.exists (Result.ok raw) ~f:(String.equal invoice) : bool)
+        (wrong_uid : string Or_error.t)
+        (cut_short_by_new_mail : string Or_error.t)];
+  let tool =
+    let%bind.Or_error raw in
+    Email_message_kernel.of_string raw
+    |> Gk_tools.Mail_attachment.of_email
+    |> Or_error.of_option ~error:(Error.of_string "Expected invoice attachments")
+  in
+  let%bind result =
+    Llm_test_wire.with_responses
+      [ (fun _ -> attachment_calls ~round:1 [ None ])
+      ; (fun request ->
+          print_attachment_outputs request 1;
+          attachment_calls ~round:2 [ Some 1; Some 2 ])
+      ; (fun request ->
+          print_attachment_outputs request 2;
+          response_json (Folder "Bills/Receipts"))
+      ]
+      ~f:(fun port ->
+        let settings =
+          Gk_tools_helpers.Llm_completions.Settings.t_of_sexp
+            (Sexp.of_string
+               [%string "((url http://127.0.0.1:%{port#Int}/v1/responses) (model mail))"])
+        in
+        let%bind.Deferred.Or_error llm = Gk_tools_helpers.Llm_completions.create settings
+        and tool = Deferred.return tool in
+        Gk_tools_helpers.Llm_completions.complete
+          llm
+          ~tools:[ tool ]
+          [ { role = User; content = String.Utf8.of_string "Invoice attached." } ]
+        |> Deferred.Or_error.ignore_m)
+  in
+  Result.iter_error result ~f:(fun error -> print_s [%sexp (error : Error.t)]);
+  [%expect
+    {|
+    ((preserved true)
+     (wrong_uid (Error ("Wrong IMAP message" (uid 40) (found (41)))))
+     (cut_short_by_new_mail
+      (Error ("Incomplete IMAP message" (expected (551)) (received 539)))))
+    [{"type":"input_text","text":"[{\"part_id\":1,\"filename\":\"re�u.pdf\",\"content_type\":\"application/pdf\"},{\"part_id\":2,\"filename\":\"notes.txt\",\"content_type\":\"text/plain\"}]"}]
+    [{"type":"input_file","filename":"re�u.pdf","file_data":"data:application/pdf;base64,UERGAGRhdGE="}]
+    [{"type":"input_text","text":"Invoice notes."}]
     |}];
   return ()
 ;;
@@ -579,43 +710,21 @@ esac
           ]}]}
         ]}|}
       in
-      let calls ~round parts =
-        let output =
-          List.mapi parts ~f:(fun index part_id ->
-            let arguments =
-              [%jsonaf_of: Llm_test_wire.Attachment_arguments.t] { part_id }
-              |> Jsonaf.to_string
-            in
-            [%jsonaf_of: Llm_test_wire.Function_call.t]
-              { type_ = "function_call"
-              ; call_id = [%string "call_%{round#Int}_%{index#Int}"]
-              ; name = "get_email_attachment"
-              ; arguments
-              })
-        in
-        [%jsonaf_of: Llm_test_wire.Response.t] { status = "completed"; output }
-        |> Jsonaf.to_string
-      in
       Llm_test_wire.with_responses
         [ (fun request ->
             List.map request.tools ~f:(fun tool -> tool.name)
             |> [%sexp_of: string list]
             |> print_s;
-            calls ~round:1 [ None ])
+            attachment_calls ~round:1 [ None ])
         ; (fun request ->
             let result =
               List.last_exn request.input |> [%of_jsonaf: Llm_test_wire.Tool_output.t]
             in
             List.filter_map result.output ~f:(fun content -> content.text)
             |> List.iter ~f:print_endline;
-            calls ~round:2 [ Some 3; Some 4; Some 6; Some 2 ])
+            attachment_calls ~round:2 [ Some 3; Some 4; Some 6; Some 2 ])
         ; (fun request ->
-            List.drop request.input (List.length request.input - 4)
-            |> List.map ~f:[%of_jsonaf: Llm_test_wire.Tool_output.t]
-            |> List.iter ~f:(fun item ->
-              [%jsonaf_of: Llm_test_wire.Content.t list] item.output
-              |> Jsonaf.to_string
-              |> print_endline);
+            print_attachment_outputs request 4;
             response_json (Answer.Folder "Receipts"))
         ]
         ~f:(fun port ->

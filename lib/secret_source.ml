@@ -59,20 +59,24 @@ fi|}
       ())
 ;;
 
-let resolve t =
-  let%bind value =
-    match t with
-    | Literal value -> return value
-    | Env name ->
-      Sys.getenv name
-      |> Or_error.of_option_lazy_sexp
-           ~error:[%lazy_message "secret environment variable is unset" (name : string)]
-      |> Deferred.return
-    | Command command ->
-      let%map output = run_command command in
-      String.rstrip output ~drop:(fun c -> Char.equal c '\r' || Char.equal c '\n')
+let resolve ?name t =
+  let resolved =
+    let%bind value =
+      match t with
+      | Literal value -> return value
+      | Env name ->
+        Sys.getenv name
+        |> Or_error.of_option_lazy_sexp
+             ~error:[%lazy_message "secret environment variable is unset" (name : string)]
+        |> Deferred.return
+      | Command command ->
+        let%map output = run_command command in
+        String.rstrip output ~drop:(fun c -> Char.equal c '\r' || Char.equal c '\n')
+    in
+    if String.is_empty value
+    then Deferred.Or_error.error_string "secret source produced an empty value"
+    else return value
   in
-  if String.is_empty value
-  then Deferred.Or_error.error_string "secret source produced an empty value"
-  else return value
+  Option.value_map name ~default:resolved ~f:(fun tag ->
+    Deferred.Or_error.tag resolved ~tag)
 ;;

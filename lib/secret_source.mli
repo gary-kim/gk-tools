@@ -19,5 +19,6 @@ val param
   -> unit
   -> 'a Command.Param.t
 
-(** Commands use the controlling terminal for stdin/stderr and capture stdout. *)
-val resolve : t -> string Deferred.Or_error.t
+(** Commands use the controlling terminal for stdin/stderr and capture stdout. Errors are
+    tagged with [name]. *)
+val resolve : ?name:string -> t -> string Deferred.Or_error.t

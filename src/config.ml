@@ -29,7 +29,7 @@ end
 module Classify_mail_settings = struct
   module Destination = struct
     type t =
-      { folder : File_path.Relative.t
+      { folder : Mail_folder.t
       ; description : string
       }
     [@@deriving sexp]

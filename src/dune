@@ -9,10 +9,13 @@
   core_kernel.binary_packing
   async
   async_interactive
+  curl
+  curl_async
   file_path
   filesystem.core
   gk-tools.mcp
   gk-tools.helpers
+  email_message
   email_message.kernel
   jsonaf
   posixat
