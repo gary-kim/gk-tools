@@ -5,6 +5,7 @@ module Context : sig
   type t
 
   val create : unit -> t
+  val params : t -> Jsonaf.t Mcp_protocol.Json_object.t
   val cancelled : t -> unit Deferred.t
   val is_cancelled : t -> bool
   val cancel : t -> unit

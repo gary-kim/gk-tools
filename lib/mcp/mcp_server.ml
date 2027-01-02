@@ -3,9 +3,13 @@ open! Async
 open Mcp_protocol
 
 module Context = struct
-  type t = { cancelled : unit Ivar.t }
+  type t =
+    { cancelled : unit Ivar.t
+    ; params : Jsonaf.t Json_object.t
+    }
+  [@@deriving fields ~getters]
 
-  let create () = { cancelled = Ivar.create () }
+  let create () = { cancelled = Ivar.create (); params = String.Map.empty }
   let cancelled t = Ivar.read t.cancelled
   let is_cancelled t = Ivar.is_full t.cancelled
   let cancel t = Ivar.fill_if_empty t.cancelled ()
@@ -310,6 +314,9 @@ let call_tool t ?(context = Context.create ()) ~name ~arguments () =
 
 let dispatch t ~context ~method_ ~params =
   let open Deferred.Result.Let_syntax in
+  let context =
+    { context with Context.params = Option.value params ~default:String.Map.empty }
+  in
   let parse convert = Deferred.return (parse_params convert params) in
   let list result =
     let%bind { Mcp_wire.List_params.cursor } = parse Mcp_wire.List_params.t_of_jsonaf in
